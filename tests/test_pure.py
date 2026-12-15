@@ -477,6 +477,38 @@ def test_pv_rect_centra_y_escala():
     assert App._pv_rect(fake2) == (0, 0, 640, 360)
 
 
+def test_posicion_teclado_y_centrado_sin_ventana():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from capturastudio.app import App
+
+    scene = scn.Scene(canvas_w=1280, canvas_h=720)
+    src = scene.add(scn.webcam_source("simulada", 0, 0, size=240))
+    app = SimpleNamespace(scene=scene, _selected=lambda: src, _drag=None,
+                          _boxes={src.id: (0, 0, 240, 240)}, _preview_dirty=False,
+                          var_x=Mock(), var_y=Mock(), _set_status=Mock())
+
+    def tecla(key, shift=False):
+        assert App._position_source(app, SimpleNamespace(keysym=key, state=int(shift))) == "break"
+
+    tecla("Left")
+    tecla("Down", True)
+    assert (src.transform.x, src.transform.y) == (-1, 10)
+    assert app._preview_dirty
+    tecla("Home")
+    assert (src.transform.x, src.transform.y) == (520, 240)
+    app.var_x.set.assert_called_with(520)
+    app.var_y.set.assert_called_with(240)
+    assert src.transform.w == src.transform.h == 240
+    src.visible = False
+    tecla("Up")
+    assert src.transform.y == 240
+    src = scene.add(scn.screen_source((0, 0, 1280, 720)))
+    tecla("Right")
+    assert src.transform.x == 0
+    app._set_status.assert_called_once()
+
+
 def test_audiopipe_stereo_upmix():
     # un buffer mono debe duplicarse a estereo antes de escribir al pipe s16le
     import numpy as np

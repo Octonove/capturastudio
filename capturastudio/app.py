@@ -33,6 +33,8 @@ from .replay import ReplayBuffer
 logger = logging.getLogger(__name__)
 
 PREVIEW_W, PREVIEW_H = 640, 360
+MIN_W, MIN_H = 1140, 820
+MAX_COORD = 8000
 
 # Descripcion de la app para el asistente (system prompt de Ollama y guia estatica).
 APP_GUIDE = (
@@ -61,7 +63,7 @@ class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title(f"{APP_NAME} {APP_VERSION}")
-        self.minsize(1140, 820)
+        self.minsize(MIN_W, MIN_H)
         theme.apply(self)
 
         self.cfg: AppConfig = load_config()
@@ -271,7 +273,6 @@ class App(tk.Tk):
         self._studio_view.pack(fill="both", expand=True)
 
         body = ttk.Frame(self._studio_view, padding=12)
-        body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
 
@@ -297,7 +298,7 @@ class App(tk.Tk):
         # el panel de 'Pulir leccion'. Con scrollbar no se oculta ninguna fuente.
         lb_row = ttk.Frame(src_box)
         lb_row.pack(fill="x")
-        self.src_list = tk.Listbox(lb_row, height=5, activestyle="none",
+        self.src_list = tk.Listbox(lb_row, height=5, activestyle="dotbox",
                                    font=(theme.FONT, 10), bg=theme.WHITE, fg=theme.TEXT,
                                    selectbackground=theme.PRIMARY, selectforeground=theme.WHITE,
                                    highlightthickness=1, highlightbackground=theme.BORDER,
@@ -307,10 +308,11 @@ class App(tk.Tk):
         self.src_list.configure(yscrollcommand=src_sb.set)
         src_sb.pack(side="right", fill="y")
         self.src_list.bind("<<ListboxSelect>>", self._on_select_source)
+        self.src_list.bind("<Return>", self._focus_source)
 
         btns = ttk.Frame(src_box)
         btns.pack(fill="x", pady=(8, 0))
-        add_btn = ttk.Menubutton(btns, text="+ Anadir", style="Primary.TButton")
+        add_btn = ttk.Menubutton(btns, text="+ Añadir", style="Primary.TButton")
         add_btn.pack(side="left")
         self._build_add_menu(add_btn)
         ttk.Button(btns, text="Quitar", command=self._remove_source).pack(side="left", padx=4)
@@ -330,18 +332,24 @@ class App(tk.Tk):
         right.grid(row=0, column=1, sticky="nsew")
         right.rowconfigure(1, weight=1)
         right.columnconfigure(0, weight=1)
-        ttk.Label(right, text="Vista previa de encuadre (baja tasa · el render final va a calidad completa)",
+        ttk.Label(right, text="Vista previa · Intro desde Fuentes · Flechas 1 px · Mayús + flechas 10 px · Inicio centra",
                   style="Muted.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 6))
         self.canvas = tk.Canvas(right, width=PREVIEW_W, height=PREVIEW_H, bg="#0B1118",
-                                highlightthickness=1, highlightbackground=theme.BORDER,
+                                takefocus=True, highlightthickness=2,
+                                highlightbackground=theme.BORDER, highlightcolor=theme.PRIMARY,
                                 cursor="fleur")
         self.canvas.grid(row=1, column=0, sticky="nsew")
         self.canvas.bind("<ButtonPress-1>", self._on_canvas_press)
         self.canvas.bind("<B1-Motion>", self._on_canvas_drag)
         self.canvas.bind("<ButtonRelease-1>", self._on_canvas_release)
+        for key in ("Left", "Right", "Up", "Down", "Home"):
+            self.canvas.bind(f"<{key}>", self._position_source)
+        self.canvas.bind("<Escape>", lambda e: self.src_list.focus_set())
 
         # --- Barra inferior del estudio: ajustes + controles ---
         self._build_bottom()
+        # Reservar primero el espacio de los controles, incluso a DPI altos.
+        body.pack(fill="both", expand=True)
         self._refresh_source_list()
         self._refresh_scene_combo()
         self._set_mode("studio")          # arranca mostrando el estudio
@@ -415,6 +423,7 @@ class App(tk.Tk):
             max_h = (wa_bottom - wa_top) - frame_top - cushion
             if max_h < 240:                       # datos raros: no toques la ventana
                 return
+            self.minsize(MIN_W, min(MIN_H, max_h))
             target = min(need, max_h)
             if target > cur:                      # necesita mas alto y cabe en pantalla
                 newh = target
@@ -460,11 +469,11 @@ class App(tk.Tk):
         # X/Y admiten negativos (sacar la fuente del lienzo), pero ancho y alto
         # NO: un tamano negativo llega a FFmpeg como «s=-100x200» y aborta la
         # grabacion entera (se perderia la toma).
-        rows = [("X", self.var_x, -8000), ("Y", self.var_y, -8000),
+        rows = [("X", self.var_x, -MAX_COORD), ("Y", self.var_y, -MAX_COORD),
                 ("Ancho (0=auto)", self.var_w, 0), ("Alto (0=auto)", self.var_h, 0)]
         for i, (lab, var, minimo) in enumerate(rows):
             ttk.Label(parent, text=lab, style="CardMuted.TLabel").grid(row=i, column=0, sticky="w", pady=3)
-            sp = ttk.Spinbox(parent, from_=minimo, to=8000, increment=10, textvariable=var,
+            sp = ttk.Spinbox(parent, from_=minimo, to=MAX_COORD, increment=10, textvariable=var,
                              width=10, command=self._apply_inspector)
             sp.grid(row=i, column=1, sticky="e", pady=3)
             sp.bind("<Return>", lambda e: self._apply_inspector())
@@ -528,8 +537,8 @@ class App(tk.Tk):
         enc_vals = ["auto"] + sorted(e for e in self.encoders if e.startswith("h264") or e == "libx264")
         self.cmb_enc = combo("Encoder", self.var_enc, enc_vals, 12, self._on_setting)
 
-        au = ttk.Frame(bar)
-        au.pack(side="left", padx=(8, 0))
+        au = ttk.Frame(wrap)
+        au.pack(fill="x", pady=(6, 0))
         ttk.Checkbutton(au, text="Audio sistema", variable=self.var_sys,
                         command=self._on_setting).pack(side="left")
         ttk.Checkbutton(au, text="Micro", variable=self.var_mic,
@@ -555,7 +564,7 @@ class App(tk.Tk):
 
         # Controles de grabacion
         ctrl = ttk.Frame(bar)
-        ctrl.pack(side="right")
+        ctrl.pack(side="right", before=s)
         self.btn_rec = ttk.Button(ctrl, text="●  Grabar", style="Rec.TButton", command=self._toggle_record)
         self.btn_rec.pack(side="left")
         self.btn_pause = ttk.Button(ctrl, text="⏸ Pausa", command=self._toggle_pause, state="disabled")
@@ -1018,6 +1027,8 @@ class App(tk.Tk):
             i = self._row_ids.index(sid)
             self.src_list.selection_clear(0, tk.END)
             self.src_list.selection_set(i)
+            self.src_list.activate(i)
+            self.src_list.see(i)
             self._sel_id = sid
             self._load_inspector(self._selected())
 
@@ -1075,7 +1086,7 @@ class App(tk.Tk):
                         pass
 
     @staticmethod
-    def _ival(var, minimo: int = -8000, maximo: int = 8000, default: int = 0) -> int:
+    def _ival(var, minimo: int = -MAX_COORD, maximo: int = MAX_COORD, default: int = 0) -> int:
         """Lee un IntVar tolerando que el campo este vacio o con texto: un
         Spinbox con -textvariable escribe la variable en CADA tecla, y un get()
         con «» lanzaba TclError que abortaba _apply_inspector a medias y dejaba
@@ -1353,7 +1364,40 @@ class App(tk.Tk):
             self.canvas.create_rectangle(hx - 4, hy - 4, hx + 4, hy + 4,
                                          fill=theme.PRIMARY, outline=theme.WHITE)
 
+    def _focus_source(self, _event) -> str:
+        if self._row_ids:
+            self._select_id(self._row_ids[self.src_list.index(tk.ACTIVE)])
+            self.canvas.focus_set()
+        return "break"
+
+    def _position_source(self, e) -> str:
+        s = self._selected()
+        if self._drag or not s or not s.visible:
+            return "break"
+        if fu.fills_canvas(s):
+            self._set_status("La fuente se centra automáticamente. Fija su ancho o alto para moverla.")
+            return "break"
+        t = s.transform
+        if e.keysym == "Home":
+            box = self._boxes.get(s.id)
+            if not box and not (t.w and t.h):
+                return "break"
+            x = (self.scene.canvas_w - (t.w or box[2])) // 2
+            y = (self.scene.canvas_h - (t.h or box[3])) // 2
+        else:
+            step = 10 if e.state & 0x0001 else 1  # Mayús en Tk
+            dx, dy = {"Left": (-1, 0), "Right": (1, 0),
+                      "Up": (0, -1), "Down": (0, 1)}[e.keysym]
+            x, y = t.x + dx * step, t.y + dy * step
+        t.x = max(-MAX_COORD, min(MAX_COORD, int(x)))
+        t.y = max(-MAX_COORD, min(MAX_COORD, int(y)))
+        self.var_x.set(t.x)
+        self.var_y.set(t.y)
+        self._preview_dirty = True
+        return "break"
+
     def _on_canvas_press(self, e) -> None:
+        self.canvas.focus_set()
         cx, cy = self._to_canvas(e.x, e.y)
         if self._sel_id and self._sel_id in self._boxes:
             bx, by, bw, bh = self._boxes[self._sel_id]
@@ -2694,7 +2738,7 @@ class App(tk.Tk):
             ttk.Label(frm, text=k.upper()).grid(row=0, column=i * 2, padx=(8, 2))
             vv = tk.IntVar(value=default)
             vars_[k] = vv
-            ttk.Spinbox(frm, from_=0, to=8000, textvariable=vv, width=7).grid(row=0, column=i * 2 + 1)
+            ttk.Spinbox(frm, from_=0, to=MAX_COORD, textvariable=vv, width=7).grid(row=0, column=i * 2 + 1)
         tr = ttk.Frame(win)
         tr.pack(padx=20, pady=(10, 0))
         ttk.Label(tr, text="Desde (s, vacio=todo):").pack(side="left")
